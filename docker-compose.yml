@@ -1,0 +1,18 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      AGW_TOKEN_OPERATOR: ${AGW_TOKEN_OPERATOR:?set in .env}
+      AGW_TOKEN_CLAUDE_CODE: ${AGW_TOKEN_CLAUDE_CODE:-}
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./data:/app/data
+      # Mount the host's authenticated `agy` and target repositories if you
+      # run real tasks in a container; credentials stay inside agy's own
+      # config home and are never read by the gateway.
+      # - ~/.local/bin/agy:/usr/local/bin/agy:ro
+      # - ~/.gemini:/home/gateway/.gemini
+      # - /path/to/repos:/repos
+    restart: unless-stopped

@@ -1,0 +1,67 @@
+# Antigravity MCP Gateway — example configuration
+# Copy to config.yaml and adjust. Never commit real tokens.
+
+# Adapter selection: auto (cli if `agy` is on PATH, else mock) | cli | acp | sdk | mock
+adapter: auto
+agy_binary: agy
+
+db_path: data/gateway.db
+worktree_root: data/worktrees
+
+default_timeout_seconds: 900
+max_timeout_seconds: 3600
+max_prompt_chars: 100000
+
+# Recursion guard: a task may spawn child tasks (parent_task_id) at most this deep.
+max_recursion_depth: 3
+
+# Task types that must be approved by a human (can_approve agent) before running.
+require_approval_for:
+  - deploy
+  - destructive
+
+# Prompt-injection tripwire: block | warn | off
+injection_guard_mode: block
+
+# One running task per project at a time (worktrees still isolate queued work).
+exclusive_project_lock: true
+
+projects:
+  - id: demo
+    path: /absolute/path/to/your/git/repo
+    description: "Example project"
+    # argv only — never a shell string. Callers cannot change this.
+    test_command: ["python", "-m", "pytest", "-q"]
+    allowed_task_types: ["plan", "implement", "test", "review", "docs", "deploy", "destructive", "other"]
+
+agents:
+  # Human operator: the only identity allowed to approve tasks / read the audit log.
+  - id: operator
+    token_env: AGW_TOKEN_OPERATOR
+    role: admin
+    can_approve: true
+    tools: ["*"]
+    projects: ["demo"]
+    rate_limit_per_minute: 60
+    daily_task_budget: 200
+    max_concurrent_tasks: 4
+
+  # Example autonomous client (e.g. Claude Code).
+  - id: claude-code
+    token_env: AGW_TOKEN_CLAUDE_CODE
+    role: agent
+    can_approve: false
+    tools:
+      - antigravity_health
+      - antigravity_projects
+      - antigravity_submit
+      - antigravity_plan
+      - antigravity_status
+      - antigravity_result
+      - antigravity_test
+      - antigravity_diff
+      - antigravity_cancel
+    projects: ["demo"]
+    rate_limit_per_minute: 30
+    daily_task_budget: 100
+    max_concurrent_tasks: 2
