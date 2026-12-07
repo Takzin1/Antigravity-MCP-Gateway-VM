@@ -77,3 +77,42 @@ def test_cli_adapter_health_when_binary_missing(monkeypatch):
     health = adapter.health()
     assert health["available"] is False
     assert "not found" in health["reason"]
+
+
+def test_cli_adapter_plan_only_uses_agy_plan_mode(fake_agy):
+    adapter = AgyCliAdapter(binary="agy")
+    plan = adapter.build_argv(RunRequest(prompt="p", cwd="/tmp", plan_only=True))
+    assert plan[plan.index("--mode") + 1] == "plan"
+    edit = adapter.build_argv(RunRequest(prompt="p", cwd="/tmp"))
+    assert edit[edit.index("--mode") + 1] == "accept-edits"
+    for argv in (plan, edit):
+        assert "--sandbox" in argv
+        # --disable-slash-commands makes `--mode plan` a no-op in agy 1.5.25
+        assert "--disable-slash-commands" not in argv
+        assert "--dangerously-skip-permissions" not in argv
+
+
+def test_cli_adapter_prompt_never_starts_with_slash(fake_agy):
+    adapter = AgyCliAdapter(binary="agy")
+    for prompt in ("/plan x", "  /compact"):
+        argv = adapter.build_argv(RunRequest(prompt=prompt, cwd="/tmp"))
+        assert not argv[2].lstrip().startswith("/") and prompt in argv[2]
+
+
+def test_plan_mode_allows_only_readonly_commands_via_session_settings(fake_agy):
+    adapter = AgyCliAdapter(binary="agy")
+    argv = adapter.build_argv(RunRequest(prompt="p", cwd="/tmp", plan_only=True))
+    allow = json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+    assert "command(ls)" in allow and not any(w in a for a in allow for w in ("rm", "touch", "sh", "curl", "git push"))
+    assert "--settings" not in adapter.build_argv(RunRequest(prompt="p", cwd="/tmp"))
+
+
+def test_plan_artifact_reads_only_valid_conversation_ids(tmp_path):
+    from antigravity_gateway.adapters.cli import plan_artifact
+    cid = "11111111-2222-3333-4444-555555555555"
+    d = tmp_path / ".gemini" / "antigravity-cli" / "brain" / cid
+    d.mkdir(parents=True)
+    (d / "implementation_plan.md").write_text("PLAN")
+    assert plan_artifact(cid, str(tmp_path)) == "PLAN"
+    assert plan_artifact("../../etc/passwd", str(tmp_path)) is None
+    assert plan_artifact(None, str(tmp_path)) is None

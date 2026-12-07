@@ -421,6 +421,10 @@ class TaskService:
                                  conversation_id=task.get("conversation_id"),
                                  plan_only=plan_only)
             result = self.adapter.run(request, on_event, cancel_event)
+            if plan_only:
+                # Second layer: agy runs with --mode plan, but discard any stray file change anyway.
+                for cmd in (["git", "checkout", "--", "."], ["git", "clean", "-fdq"]):
+                    subprocess.run(cmd, cwd=worktree_path, capture_output=True, timeout=60)
             status_map = {"SUCCESS": "succeeded", "CANCELLED": "cancelled",
                           "TIMEOUT": "timed_out", "ERROR": "failed"}
             usage = dict(result.usage or {})

@@ -28,13 +28,35 @@ honestly and run() raises AdapterUnavailableError.
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 from ..errors import AdapterUnavailableError
 from .base import AdapterResult, AntigravityAdapter, EventSink, RunRequest
+
+
+# Read-only shell commands allowed in plan runs. Headless agy cannot prompt, so without these allow-rules its
+# first `ls`/`cat` is auto-denied and the run ends SUCCESS with an EMPTY response (observed with agy 1.5.25).
+# --settings is session-only ("never saved"). Plan mode still blocks workspace-modifying commands.
+READ_ONLY_ALLOW = ["command(ls)", "command(cat)", "command(git status)", "command(git log)", "command(git diff)"]
+_UUID = re.compile(r"^[0-9a-fA-F-]{36}$")
+
+
+def plan_artifact(conversation_id: str | None, home: str | None, limit: int = 100_000) -> str | None:
+    """agy plan mode writes its plan to <home>/.gemini/antigravity-cli/brain/<conversation>/implementation_plan.md
+    and only links it in the reply. Read that single file (conversation id validated as a UUID)."""
+    if not conversation_id or not home or not _UUID.match(conversation_id):
+        return None
+    f = Path(home) / ".gemini" / "antigravity-cli" / "brain" / conversation_id / "implementation_plan.md"
+    try:
+        return f.read_text(errors="replace")[:limit] if f.is_file() else None
+    except OSError:
+        return None
 
 
 class AgyCliAdapter(AntigravityAdapter):
@@ -75,7 +97,15 @@ class AgyCliAdapter(AntigravityAdapter):
     def build_argv(self, request: RunRequest) -> list[str]:
         """Fixed argv construction. The prompt is a single argv element;
         no shell is involved anywhere in this adapter."""
-        argv = [self._binary, "-p", request.prompt, "--output-format", "stream-json"]
+        # Never start the prompt with "/": agy would expand it as a slash command.
+        # Do NOT pass --disable-slash-commands: in agy 1.5.25 it turns `--mode plan` into a no-op.
+        prompt = request.prompt
+        if prompt.lstrip().startswith("/"):
+            prompt = "[Antigravity MCP Gateway task]\n" + prompt
+        argv = [self._binary, "-p", prompt, "--output-format", "stream-json",
+                "--mode", "plan" if request.plan_only else "accept-edits", "--sandbox"]
+        if request.plan_only:
+            argv += ["--settings", json.dumps({"permissions": {"allow": READ_ONLY_ALLOW}})]
         if request.model:
             argv += ["--model", request.model]
         if request.conversation_id:
@@ -149,9 +179,14 @@ class AgyCliAdapter(AntigravityAdapter):
                 error=f"agy exited with code {proc.returncode} without a result event",
                 duration_seconds=duration,
             )
+        response = str(result_payload.get("response", ""))
+        if request.plan_only:
+            art = plan_artifact(result_payload.get("conversation_id"), os.environ.get("HOME"))
+            if art:
+                response = (response + "\n\n--- implementation_plan.md (written by agy in plan mode) ---\n" + art).strip()
         return AdapterResult(
             status=str(result_payload.get("status", "ERROR")),
-            response=str(result_payload.get("response", "")),
+            response=response,
             error=result_payload.get("error"),
             conversation_id=result_payload.get("conversation_id"),
             duration_seconds=float(result_payload.get("duration_seconds", duration)),
